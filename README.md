@@ -6,7 +6,9 @@ Umbau eines analogen Siedle-Haustelefons HT 611-01: Der mechanische Rasselwecker
 
 ![Eingebauter Klingelton im geöffneten HT 611-01](docs/fotos/eingebaut-mit-lautsprecher.jpg)
 
-<!-- TODO: Video oder Tonaufnahme vom eingebauten Gerät verlinken -->
+**So klingt es am Gerät:** Tempelglocke (Bonshō), aufgenommen am eingebauten HT 611-01 (5 s, mit Ton). Bild anklicken zum Abspielen.
+
+[![Video: Tempelglocke am eingebauten HT 611-01](docs/video/tempelglocke-bonsho-vorschau.jpg)](https://andreasvoglerstudio.github.io/siedle-ht611-gong/docs/video/tempelglocke-bonsho.mp4)
 
 ## Klänge
 
@@ -19,7 +21,7 @@ Umbau eines analogen Siedle-Haustelefons HT 611-01: Der mechanische Rasselwecker
 
 Die Hörbeispiele sind aus dem Firmware-Code berechnet, ohne Filter, Verstärker und Lautsprecher. Am Gerät klingt es je nach Lautsprecher anders. Die Klänge sind synthetisch (mehrere abklingende Sinustöne) und keine Aufnahmen echter Glocken.
 
-Weitere Klänge zum Ausprobieren im Browser: [preview/index.html](preview/index.html) (97 Varianten, Web Audio).
+Weitere Klänge zum Ausprobieren im Browser: [Klang-Vorschau](https://andreasvoglerstudio.github.io/siedle-ht611-gong/preview/) (97 Varianten, Web Audio, Quelltext in [preview/](preview/)).
 
 **Bedienung:** Ein Tastendruck an der Haus- oder Etagentür spielt den gewählten Klang. Bleibt die Taste gehalten, folgt nach 2 s ein zweiter Durchlauf. Fünfmal kurz drücken innerhalb von 12 s wählt den nächsten Klang, er wird im EEPROM gespeichert und zur Bestätigung gespielt.
 
@@ -52,7 +54,7 @@ Weitere Klänge zum Ausprobieren im Browser: [preview/index.html](preview/index.
 | [hardware/](hardware/) | Schaltplan (3 Blätter), Platinenplan für Lochrasterplatine 3 × 7 cm, [Stückliste](hardware/stueckliste.md) |
 | [firmware/](firmware/) | Quellcode für den ATtiny85 (Arduino/ATTinyCore), Tabellen-Generator, [Anleitung](firmware/README.md) |
 | [3d/](3d/) | Druckdateien für Platinen- und Lautsprecherhalter, [Hinweise](3d/README.md) |
-| [docs/](docs/) | [Messungen und Strombilanz](docs/messungen.md), Fotos, Klangbeispiele |
+| [docs/](docs/) | [Messungen und Strombilanz](docs/messungen.md), Fotos, Video, Klangbeispiele |
 | [preview/](preview/) | Klang-Vorschau im Browser |
 
 ## Bekannte Grenzen
@@ -79,6 +81,6 @@ Die Firmware ist eigenständig geschrieben, Code aus diesen Quellen wurde nicht 
 ## Lizenzen
 
 - Firmware und Skripte (`firmware/`, `preview/`): [MIT](LICENSE)
-- Schaltplan, Platinenplan, 3D-Dateien, Dokumentation, Fotos und Klangbeispiele: [CC BY-SA 4.0](LICENSE-docs)
+- Schaltplan, Platinenplan, 3D-Dateien, Dokumentation, Fotos, Video und Klangbeispiele: [CC BY-SA 4.0](LICENSE-docs)
 
 © 2026 Andreas Vogler
