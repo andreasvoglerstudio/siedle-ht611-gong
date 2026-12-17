@@ -4,11 +4,27 @@ Umbau eines analogen Siedle-Haustelefons HT 611-01: Der mechanische Rasselwecker
 
 > **Kein offizielles Siedle-Produkt.** Dieses Projekt steht in keiner Verbindung zu S. Siedle & Söhne. „Siedle“ wird nur zur Beschreibung des Geräts verwendet.
 
+*[English summary below](#english-summary)*
+
 ![Eingebauter Klingelton im geöffneten HT 611-01](docs/fotos/eingebaut-mit-lautsprecher.jpg)
 
 **So klingt es am Gerät:** Tempelglocke (Bonshō), aufgenommen am eingebauten HT 611-01 (6 s, mit Ton). Bild anklicken zum Abspielen.
 
 [![Video: Tempelglocke am eingebauten HT 611-01](docs/video/tempelglocke-bonsho-vorschau.jpg)](https://andreasvoglerstudio.github.io/siedle-ht611-gong/docs/video/tempelglocke-bonsho.mp4)
+
+## English summary
+
+This project replaces the mechanical rattling bell of an analogue Siedle HT 611-01 intercom handset with an electronic chime. An ATtiny85 synthesises four sounds (a Japanese bonshō temple bell, a Zen singing bowl and two OM chants with singing bowl) via PWM, and an LM386 drives a 50 mm speaker. Pressing the bell button five times in quick succession selects the next sound, which is stored in EEPROM.
+
+- **Power:** taken from terminals I and c (12.9 V AC, permanently present), bridge rectifier, 2 × 2200 µF buffer, 78L05 for the ATtiny
+- **Ring detection:** terminals 7 and c via a PC123 optocoupler, galvanically isolated
+- **Amplifier:** L7809 and LM386 are only powered while ringing
+- **Current:** 3.5 mA standby, 40 to 110 mA while ringing (the original Siedle chime ZGO 611-0 is rated 10 mA standby, 200 mA max.)
+- **Reversible:** the board sits on a 3D-printed holder in place of the old bell
+
+The documentation is in German. Schematics ([hardware/](hardware/)), firmware ([firmware/](firmware/), Arduino with ATTinyCore, 16 MHz PLL) and STL files ([3d/](3d/)) should be usable without it. Measured on a single unit only: check the terminal voltages on your own device before connecting anything, and keep in mind that intercom systems are often shared with other flats. Known limitations: slight hiss during playback, no surge protection on the supply, and the sound stops if the door opener is pressed while ringing. Questions and issues in English are welcome.
+
+The project was developed with the help of the AI assistant Claude (Anthropic) for research, circuit review, firmware and sound synthesis. Measuring, building, testing and decisions were done by the author.
 
 ## Klänge
 
