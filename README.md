@@ -6,7 +6,7 @@ Umbau eines analogen Siedle-Haustelefons HT 611-01: Der mechanische Rasselwecker
 
 ![Eingebauter Klingelton im geöffneten HT 611-01](docs/fotos/eingebaut-mit-lautsprecher.jpg)
 
-**So klingt es am Gerät:** Tempelglocke (Bonshō), aufgenommen am eingebauten HT 611-01 (5 s, mit Ton). Bild anklicken zum Abspielen.
+**So klingt es am Gerät:** Tempelglocke (Bonshō), aufgenommen am eingebauten HT 611-01 (6 s, mit Ton). Bild anklicken zum Abspielen.
 
 [![Video: Tempelglocke am eingebauten HT 611-01](docs/video/tempelglocke-bonsho-vorschau.jpg)](https://andreasvoglerstudio.github.io/siedle-ht611-gong/docs/video/tempelglocke-bonsho.mp4)
 
