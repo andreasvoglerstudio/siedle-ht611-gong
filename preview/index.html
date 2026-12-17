@@ -1,0 +1,693 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Siedle HT 611-01: Melodien-Vorschau</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 920px; margin: 1.5rem auto; padding: 0 1rem; color: #222; }
+  h1 { font-size: 1.3rem; }
+  h2 { font-size: 1.05rem; margin-top: 1.5rem; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: .4rem; margin: 1rem 0; }
+  .grid .gh { grid-column: 1 / -1; font-weight: 600; margin-top: .6rem; border-bottom: 1px solid #ccc; padding-bottom: .15rem; }
+  .grid button { padding: .5rem; text-align: left; cursor: pointer; border: 1px solid #888; border-radius: 6px; background: #f4f4f4; font-size: .95rem; }
+  .grid button.on { background: #00A0E3; color: #fff; border-color: #00A0E3; }
+  fieldset { border: 1px solid #bbb; border-radius: 6px; margin: 1rem 0; }
+  label { display: inline-block; margin: .3rem 1.2rem .3rem 0; }
+  canvas { width: 100%; height: 120px; border: 1px solid #bbb; background: #fafafa; }
+  pre { background: #f4f4f4; padding: .6rem; overflow: auto; font-size: .8rem; }
+  .big { font-size: 1rem; padding: .5rem 1.2rem; margin-right: .5rem; cursor: pointer; }
+  small { color: #666; }
+</style>
+</head>
+<body>
+<h1>Siedle HT 611-01: Melodien-Vorschau</h1>
+<p><small>Annäherung an den geplanten ATtiny85-Klang. Zum Feintuning am echten Lautsprecher (BL 28) hören.</small></p>
+
+<div class="grid" id="list"></div>
+<button class="big" id="play">Abspielen</button>
+<button class="big" id="stop">Stopp</button>
+
+<fieldset>
+  <legend>Klang</legend>
+  <label>Klangfarbe <select id="inst"></select></label>
+  <label>Oktave
+    <select id="oct">
+      <option value="-1">-1</option>
+      <option value="0" selected>0</option>
+      <option value="1">+1</option>
+    </select>
+  </label>
+  <label>Tempo <input type="range" id="tempo" min="0.5" max="2" step="0.05" value="1"> <span id="tempoV"></span></label>
+  <label>Abklingzeit <input type="range" id="tau" min="0.15" max="2.5" step="0.05" value="0.6"> <span id="tauV"></span></label>
+  <label>Lautstärke <input type="range" id="vol" min="0" max="1" step="0.05" value="0.5"></label>
+</fieldset>
+
+<fieldset>
+  <legend>Bei langem Tastendruck</legend>
+  <label>Verhalten
+    <select id="rep">
+      <option value="once">Einmal, dann Sperre</option>
+      <option value="rep2" selected>2 Durchläufe (1 Wiederholung)</option>
+      <option value="rep3">3 Durchläufe (2 Wiederholungen)</option>
+    </select>
+  </label>
+  <label>Pause <input type="range" id="pause" min="0.5" max="5" step="0.25" value="2"> <span id="pauseV"></span></label>
+</fieldset>
+
+<fieldset>
+  <legend>Annäherung an die Hardware</legend>
+  <label><input type="checkbox" id="tiny" checked> ATtiny-Modus (8 Bit)</label>
+  <label>Abtastrate
+    <select id="sr">
+      <option value="15625" selected>15,6 kHz</option>
+      <option value="31250">31,25 kHz</option>
+    </select>
+  </label>
+  <label><input type="checkbox" id="common"> Gemeinsame Hüllkurve (einfachste Firmware)</label>
+  <label><input type="checkbox" id="spk" checked> Lautsprecher-Simulation (28 mm)</label>
+</fieldset>
+
+<canvas id="cv" width="800" height="120"></canvas>
+
+<h2>Notentabelle für die Firmware (ein Durchlauf)</h2>
+<pre id="tab"></pre>
+
+<script>
+// ---------- Hilfsfunktionen ----------
+const $ = id => document.getElementById(id);
+const NOTE = n => {
+  const m = /^([A-G])(#|b)?(\d)$/.exec(n);
+  const base = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[m[1]];
+  const acc = m[2] === '#' ? 1 : m[2] === 'b' ? -1 : 0;
+  const midi = 12 * (parseInt(m[3], 10) + 1) + base + acc;
+  return 440 * Math.pow(2, (midi - 69) / 12);
+};
+const bell   = (n, t, d) => ({ type: 'bell', f: NOTE(n), t, d });
+const pure   = (f, t, d) => ({ type: 'pure', f, t, d });
+const flat   = (f, t, d) => ({ type: 'flat', f, t, d });
+const rattle = (f, t, d, am = 22) => ({ type: 'rattle', f, t, d, am });
+const sweep  = (f0, f1, t, d) => ({ type: 'sweep', f0, f1, t, d });
+const sweepF = (f0, f1, t, d) => ({ type: 'sweep', f0, f1, t, d, env: 'flat' }); // Gleichbleibende Lautstärke
+const glide  = (f0, f1, t, d, vib = 0.02) => ({ type: 'glide', f0, f1, t, d, vib }); // Sinus-Gleitton, vib = Vibratotiefe
+const sine   = (f, t, d, att = 0.004, rel = 0.02) => ({ type: 'sine', f, t, d, att, rel }); // kurzer Sinuston
+const buzz   = (f, t, d, am) => ({ type: 'buzz', f, t, d, am }); // Träger f, mit am Hz moduliert, an- und abschwellend
+// Klingender Körper aus Teiltönen [Verhältnis, Amplitude, Schwebung in Hz], T = Abklingzeit des Grundtons in s
+const ring   = (f, t, d, T, p) => ({ type: 'ring', f, t, d, T, p });
+const vowel  = (f, t, d, o = {}) => ({ type: 'vowel', f, t, d, ...o }); // Gesungener Vokal, Optionen siehe addVowel
+const om     = (f, t, d) => [vowel(f, t, d, { ph: 0 }), vowel(f * 1.005, t, d, { a: 0.7, ph: 2 }), vowel(f * 0.994, t, d, { a: 0.7, ph: 4 })]; // Chor aus drei leicht verstimmten Stimmen
+const jo     = (v, f, t, d, soft = 0, f1) => vowel(f, t, d, { v, att: 0.03, rel: 0.06, soft, f1 }); // kurze Silbe (Jodel, Juchzer)
+const horn   = (f, t, d) => ({ type: 'horn', f, t, d, att: 0.12, rel: 0.25 }); // Alphorn-Ton
+const horns  = (list, t0 = 0, a = 1) => { let t = t0; return list.map(([h, b]) => { const e = withA(horn(46.25 * h, t, b * 0.95), a); t += b; return e; }); }; // Naturtonreihe über F#1
+const padv   = (f, t, d, g = 1) => [withA(sine(f, t, d, 0.7, 0.7), g), withA(sine(f + 0.8, t, d, 0.7, 0.7), 0.8 * g), withA(sine(f * 2, t, d, 0.7, 0.7), 0.25 * g)]; // weicher Ton mit Schwebung und Oktave
+const cricket = (f, t0, chirps, gap, pulses, pstep, a = 1) =>
+  [].concat(...Array.from({ length: chirps }, (_, c) =>
+    Array.from({ length: pulses }, (_, p) => withA(sine(f, t0 + c * gap + p * pstep, 0.014, 0.002, 0.004), a))));
+const BONSHO = [[0.5, 0.5, 0.5], [1, 1, 0.7], [1.19, 0.6, 0], [1.5, 0.5, 0], [2, 0.7, 0.8], [2.5, 0.3, 0], [3, 0.2, 0]];
+const BOWL   = [[1, 1, 0.6], [2.71, 0.5, 0], [5.15, 0.25, 0]];
+const PING   = [[1, 1, 0], [2.76, 0.3, 0]];
+const HULL   = [[1, 1, 0], [2.4, 0.6, 0], [3.7, 0.45, 0], [5.1, 0.3, 0]];
+const PURE   = [[1, 1, 0]];
+const withA  = (e, a) => ({ ...e, a });
+const phrase = (names, step, dur, last) =>
+  names.map((n, i) => bell(n, i * step, i === names.length - 1 ? last : dur));
+const shift = (evs, dt) => evs.map(e => ({ ...e, t: e.t + dt }));
+// Melodie aus [Note, Schläge]; '-' ist eine Pause
+const tune = (list, beat, ring = 1.6, lastRing = 3) => {
+  let t = 0;
+  const out = [];
+  list.forEach(([n, b], i) => {
+    if (n !== '-') {
+      const isLast = i === list.length - 1;
+      out.push(bell(n, t, Math.max(0.25, b * beat * (isLast ? lastRing : ring))));
+    }
+    t += b * beat;
+  });
+  return out;
+};
+const trill = (f1, f2, n, step, t0) =>
+  Array.from({ length: n }, (_, i) => flat(i % 2 ? f2 : f1, t0 + i * step, step * 0.95));
+
+// ---------- Melodien (Zeiten in Sekunden) ----------
+const MELODIES = [
+  { h: 'Glocken und Gongs', name: 'Ding-Dong', ev: [bell('E6', 0, 1.6), bell('C6', 0.7, 2.2)] },
+  { name: 'Ding-Dang-Dong', ev: [bell('E6', 0, 1.4), bell('C6', 0.6, 1.4), bell('G5', 1.2, 2.6)] },
+  { name: 'Kaufhaus-Chime', ev: [bell('C6', 0, 1.2), bell('G6', 0.55, 1.2), bell('E6', 1.1, 2.4)] },
+  { name: 'Westminster, Phrase 1', ev: phrase(['G#5', 'F#5', 'E5', 'B4'], 0.5, 1.2, 2.4) },
+  { name: 'Westminster, Phrase 2', ev: phrase(['E5', 'G#5', 'F#5', 'B4'], 0.5, 1.2, 2.4) },
+  { name: 'Westminster, Phrase 3 und 4', ev: [
+      ...phrase(['E5', 'F#5', 'G#5', 'E5'], 0.4, 1.0, 1.0),
+      ...shift(phrase(['G#5', 'E5', 'F#5', 'B4'], 0.4, 1.0, 2.4), 1.8)
+  ] },
+  { name: 'Dreiklang auf- und abwärts', ev: [
+      ...phrase(['C6', 'E6', 'G6'], 0.3, 0.9, 0.9),
+      ...shift(phrase(['G6', 'E6', 'C6'], 0.3, 0.9, 1.4), 1.4)
+  ] },
+  { name: 'Aufzug-Ping', ev: [bell('A6', 0, 1.5)] },
+  { name: 'Klangschale (lang)', ev: [bell('A5', 0, 3.5)] },
+  { name: 'Bim-Bam (Kirchenglocken)', ev: phrase(['C6', 'G5', 'C6', 'G5', 'C6', 'G5'], 0.55, 0.9, 2.0) },
+
+  { h: 'Melodien', name: 'Für Elise (Anfang)', ev: phrase(['E6', 'D#6', 'E6', 'D#6', 'E6', 'B5', 'D6', 'C6', 'A5'], 0.2, 0.6, 1.6) },
+  { name: 'Ode an die Freude', ev: tune([
+      ['E6', 1], ['E6', 1], ['F6', 1], ['G6', 1], ['G6', 1], ['F6', 1], ['E6', 1], ['D6', 1],
+      ['C6', 1], ['C6', 1], ['D6', 1], ['E6', 1], ['E6', 1.5], ['D6', 0.5], ['D6', 2]], 0.33, 1.4, 1.5) },
+  { name: 'Hänschen klein', ev: tune([
+      ['G6', 1], ['E6', 1], ['E6', 2], ['F6', 1], ['D6', 1], ['D6', 2],
+      ['C6', 1], ['D6', 1], ['E6', 1], ['F6', 1], ['G6', 1], ['G6', 1], ['G6', 2]], 0.3, 1.4, 1.5) },
+  { name: 'Stille Nacht (erste Zeilen)', ev: tune([
+      ['G6', 1.5], ['A6', 0.5], ['G6', 1], ['E6', 3],
+      ['G6', 1.5], ['A6', 0.5], ['G6', 1], ['E6', 3]], 0.38, 1.5, 1.5) },
+  { name: 'Beethoven, 5. Sinfonie (Motiv)', ev: tune([
+      ['G6', 0.5], ['G6', 0.5], ['G6', 0.5], ['D#6', 3], ['-', 0.5],
+      ['F6', 0.5], ['F6', 0.5], ['F6', 0.5], ['D6', 3]], 0.3, 1.6, 1.4) },
+  { name: 'Türkischer Marsch (Mozart, Anfang)', ev: tune([
+      ['B5', 0.5], ['A5', 0.5], ['G#5', 0.5], ['A5', 0.5], ['C6', 2],
+      ['D6', 0.5], ['C6', 0.5], ['B5', 0.5], ['C6', 0.5], ['E6', 2]], 0.3, 1.5, 1.5) },
+
+  { h: 'Telefon', name: 'Rasselwecker-Imitation', ev: [
+      rattle(1800, 0, 0.4), rattle(1800, 0.5, 0.4), rattle(1800, 2.0, 0.4), rattle(1800, 2.5, 0.4)
+  ] },
+  { name: 'Digitales Trillern', ev: [
+      ...trill(1200, 1600, 12, 0.04, 0), ...trill(1200, 1600, 12, 0.04, 0.6),
+      ...trill(1200, 1600, 12, 0.04, 2.0), ...trill(1200, 1600, 12, 0.04, 2.6)
+  ] },
+
+  { h: 'Sci-Fi und Spielsounds', name: 'Fünf-Ton-Kontaktmotiv', ev: phrase(['D6', 'E6', 'C6', 'C5', 'G5'], 0.7, 1.6, 3.0) },
+  { name: 'Kommunikator-Chirp', ev: [flat(1200, 0, 0.08), flat(1800, 0.09, 0.08), flat(2600, 0.18, 0.12)] },
+  { name: 'Laser-Sweep', ev: [sweep(3000, 300, 0, 0.25), sweep(3000, 300, 0.4, 0.25)] },
+  { name: 'Photonen-Salve', ev: [
+      sweep(3500, 400, 0, 0.12), withA(sweep(3500, 400, 0.18, 0.12), 0.8), withA(sweep(3500, 400, 0.36, 0.12), 0.6)
+  ] },
+  { name: 'Bordcomputer-Bestätigung', ev: [bell('A5', 0, 0.5), bell('E6', 0.12, 0.5), bell('A6', 0.24, 1.2)] },
+  { name: 'Transporter-Shimmer', ev: ['C6', 'D6', 'E6', 'G6', 'A6', 'C7', 'D7', 'E7', 'G7'].map((n, i) =>
+      withA(bell(n, i * 0.07, i === 8 ? 1.4 : 0.45), 0.35 + 0.65 * i / 8)) },
+  { name: 'R2-D2-Gezwitscher', ev: [
+      sweep(1200, 2400, 0, 0.09), sweep(2400, 900, 0.11, 0.1), flat(1800, 0.24, 0.06),
+      sweep(800, 2600, 0.32, 0.12), flat(1400, 0.47, 0.05), flat(2200, 0.54, 0.05), sweep(2800, 1000, 0.62, 0.15)
+  ] },
+  { name: 'Theremin-Ruf', ev: [glide(500, 1100, 0, 1.3), glide(1100, 700, 1.4, 1.0)] },
+  { name: 'Sonar-Ping', ev: [pure(1500, 0, 1.5), withA(pure(1500, 1.4, 1.5), 0.35), withA(pure(1500, 2.7, 1.5), 0.12)] },
+  { name: 'Alarm (Zweiton)', ev: Array.from({ length: 6 }, (_, i) => flat(i % 2 ? 660 : 880, i * 0.3, 0.28)) },
+  { name: '8-Bit-Münze', ev: [flat(988, 0, 0.08), flat(1319, 0.08, 0.5)] },
+  { name: 'Arcade-Aufstieg', ev: [flat(1047, 0, 0.08), flat(1319, 0.09, 0.08), flat(1568, 0.18, 0.08), flat(2093, 0.27, 0.45)] },
+
+  { h: 'Tierstimmen', name: 'Grille', ev: [].concat(...Array.from({ length: 6 }, (_, c) => [
+      ...Array.from({ length: 4 }, (_, p) => sine(4600, c * 0.3 + p * 0.024, 0.014, 0.002, 0.004)),
+      ...Array.from({ length: 4 }, (_, p) => withA(sine(4300, c * 0.3 + 0.11 + p * 0.024, 0.014, 0.002, 0.004), 0.7))
+  ])) },
+  { name: 'Zikade', ev: [buzz(4100, 0, 2.6, 150), buzz(4600, 0.4, 2.2, 190)] },
+  { name: 'Kuckuck', ev: [
+      sine(800, 0, 0.2, 0.02, 0.06), sine(640, 0.26, 0.4, 0.02, 0.1),
+      sine(800, 1.1, 0.2, 0.02, 0.06), sine(640, 1.36, 0.4, 0.02, 0.1)
+  ] },
+  { name: 'Kohlmeise (zi-zi-päh)', ev: [].concat(...[0, 1.1].map(b => [
+      sine(5200, b, 0.05, 0.003, 0.01), sine(5200, b + 0.1, 0.05, 0.003, 0.01), sine(5200, b + 0.2, 0.05, 0.003, 0.01),
+      glide(4200, 3000, b + 0.34, 0.12, 0)
+  ])) },
+  { name: 'Amsel (Flötengesang)', ev: [
+      glide(1500, 2100, 0, 0.22, 0), sine(2100, 0.22, 0.14, 0.02, 0.04), glide(2100, 1300, 0.38, 0.3, 0),
+      glide(1700, 2400, 0.9, 0.18, 0), glide(2400, 1500, 1.1, 0.25, 0.02),
+      ...Array.from({ length: 8 }, (_, i) => i % 2 ? glide(2700, 2300, 1.5 + i * 0.06, 0.05, 0) : glide(2300, 2700, 1.5 + i * 0.06, 0.05, 0)),
+      sine(1800, 2.1, 0.5, 0.03, 0.2)
+  ] },
+  { name: 'Lerche (Trillern)', ev: Array.from({ length: 16 }, (_, i) =>
+      glide(2800 + 400 * Math.sin(i * 1.3), 3600 + 500 * Math.sin(i * 0.9 + 1), i * 0.08, 0.07, 0)) },
+  { name: 'Spatzen (Zwitschern)', ev: [3200, 3800, 2900, 3600, 3100, 4000, 3300, 2800].map((f, i) =>
+      sine(f, [0, 0.09, 0.15, 0.27, 0.34, 0.43, 0.5, 0.62][i], 0.05, 0.004, 0.01)) },
+  { name: 'Eule (hu-huu)', ev: [sine(480, 0, 0.28, 0.03, 0.08), glide(500, 440, 0.5, 0.9, 0.03)] },
+  { name: 'Hahn (Kikeriki)', ev: [
+      sweepF(650, 1000, 0, 0.12), sweepF(800, 1250, 0.15, 0.12), sweepF(900, 1500, 0.3, 0.14),
+      sweepF(1100, 2000, 0.5, 0.28), sweepF(2000, 1000, 0.8, 0.55)
+  ] },
+  { name: 'Ente (Quaken)', ev: [0, 1, 2].map(i => sweepF(750, 420, i * 0.3, 0.18)) },
+  { name: 'Frosch (Quaaak)', ev: [rattle(320, 0, 0.25, 40), rattle(320, 0.35, 0.25, 40), rattle(320, 0.7, 0.25, 40)] },
+  { name: 'Delphin (Pfeifen und Klicken)', ev: [
+      glide(2500, 6000, 0, 0.35, 0), glide(6000, 3500, 0.38, 0.3, 0),
+      ...Array.from({ length: 10 }, (_, i) => withA(sine(4200, 0.8 + i * 0.035, 0.006, 0.001, 0.003), 0.6)),
+      glide(3000, 6200, 1.3, 0.25, 0), glide(6200, 2800, 1.57, 0.4, 0)
+  ] },
+  { name: 'Pferd (Wiehern)', ev: [
+      sweepF(900, 1800, 0, 0.22), sweepF(1800, 800, 0.22, 0.8),
+      ...[0, 1, 2, 3].map(i => sweepF(450, 350, 1.3 + i * 0.16, 0.1))
+  ] },
+  { name: 'Wolf (Heulen)', ev: [glide(400, 800, 0, 1.3, 0.03), glide(800, 620, 1.3, 1.8, 0.04)] },
+  { name: 'Katze (Miau)', ev: [sweepF(650, 1100, 0, 0.18), sweepF(1100, 520, 0.18, 0.5)] },
+  { name: 'Hund (Wau-Wau)', ev: [sweepF(800, 450, 0, 0.12), sweepF(800, 450, 0.3, 0.12), sweepF(750, 420, 0.9, 0.14)] },
+
+  { h: 'Vertiefung Sci-Fi (zu 19, 20, 25, 26)', name: 'Kontaktmotiv, Orgel-Pad', ev:
+      ['D6', 'E6', 'C6', 'C5', 'G5'].map((n, i) => sine(NOTE(n), i * 0.8, i === 4 ? 1.8 : 0.85, 0.12, 0.45)) },
+  { name: 'Kontaktmotiv, Funk (schnell)', ev:
+      ['D6', 'E6', 'C6', 'C5', 'G5'].map((n, i) => sine(NOTE(n), i * 0.22, i === 4 ? 0.6 : 0.18, 0.01, 0.06)) },
+  { name: 'Kontaktmotiv mit Echo', ev: [
+      ...phrase(['D6', 'E6', 'C6', 'C5', 'G5'], 0.5, 1.2, 2.0),
+      ...shift(phrase(['D6', 'E6', 'C6', 'C5', 'G5'], 0.5, 1.2, 2.0).map(e => withA(e, 0.3)), 0.9)
+  ] },
+  { name: 'Chirp doppelt (Anruf)', ev: [
+      flat(1200, 0, 0.08), flat(1800, 0.09, 0.08), flat(2600, 0.18, 0.12),
+      flat(1200, 0.7, 0.08), flat(1800, 0.79, 0.08), flat(2600, 0.88, 0.12)
+  ] },
+  { name: 'Chirp abwärts (Abbruch)', ev: [flat(2600, 0, 0.08), flat(1800, 0.09, 0.08), flat(1200, 0.18, 0.14)] },
+  { name: 'Kommunikator-Triller', ev: [sweepF(900, 2600, 0, 0.1), sweepF(1100, 3000, 0.14, 0.1), sweepF(1300, 3400, 0.28, 0.14)] },
+  { name: 'R2-D2, fragend', ev: [
+      glide(700, 1500, 0, 0.12, 0.06), sine(1500, 0.14, 0.05), glide(1500, 900, 0.22, 0.1, 0.06), glide(900, 2200, 0.36, 0.28, 0.05)
+  ] },
+  { name: 'R2-D2, aufgeregt', ev: Array.from({ length: 12 }, (_, i) =>
+      i % 3 === 0 ? sweepF(800 + 60 * i, 2200, i * 0.07, 0.06)
+      : i % 3 === 1 ? sine(1200 + 90 * i, i * 0.07, 0.05, 0.003, 0.01)
+      : glide(2400, 1000 + 40 * i, i * 0.07, 0.06, 0.08)) },
+  { name: 'R2-D2, traurig', ev: [glide(1600, 900, 0, 0.4, 0.05), glide(900, 500, 0.45, 0.6, 0.06)] },
+  { name: 'Theremin, Seufzer', ev: [glide(1000, 500, 0, 1.6, 0.03)] },
+  { name: 'Theremin, Spuk', ev: [glide(600, 1500, 0, 1.4, 0.06), glide(1500, 1450, 1.4, 1.2, 0.07), glide(1450, 700, 2.6, 1.0, 0.06)] },
+  { name: 'Theremin, Melodie', ev: [
+      glide(880, 1047, 0, 0.5, 0.02), glide(1047, 1319, 0.5, 0.5, 0.02), glide(1319, 1175, 1.0, 0.4, 0.02), glide(1175, 880, 1.4, 1.2, 0.03)
+  ] },
+
+  { h: 'Vertiefung Tiere (zu 31, 32, 35, 44)', name: 'Grille, einzeln und langsam', ev: cricket(4400, 0, 6, 0.5, 3, 0.03) },
+  { name: 'Grille, Sommerwiese (Chor)', ev: [
+      ...cricket(4600, 0, 8, 0.28, 4, 0.024, 1), ...cricket(4350, 0.09, 8, 0.31, 4, 0.026, 0.7), ...cricket(4800, 0.17, 8, 0.33, 3, 0.022, 0.5)
+  ] },
+  { name: 'Heuschrecke (Dauertriller)', ev: Array.from({ length: 150 }, (_, i) => sine(5000, i * 0.012, 0.008, 0.001, 0.003)) },
+  { name: 'Zikade, Dschungelchor', ev: [buzz(4100, 0, 3, 150), buzz(4600, 0.3, 3, 190), withA(buzz(5200, 0.6, 2.6, 230), 0.7)] },
+  { name: 'Zikade, kurze Rufe', ev: [buzz(4400, 0, 0.7, 160), buzz(4400, 1.0, 0.7, 160), buzz(4400, 2.0, 0.7, 160)] },
+  { name: 'Zikade, Rattern', ev: [buzz(3800, 0, 2.2, 45), buzz(4200, 0.4, 2.0, 55)] },
+  { name: 'Amsel, kurzer Ruf', ev: [glide(1500, 2100, 0, 0.22, 0), sine(2100, 0.22, 0.14, 0.02, 0.04), glide(2100, 1300, 0.38, 0.3, 0)] },
+  { name: 'Amsel, lange Strophe', ev: [
+      glide(1500, 2100, 0, 0.22, 0), sine(2100, 0.22, 0.14, 0.02, 0.04), glide(2100, 1300, 0.38, 0.3, 0),
+      glide(1700, 2400, 0.9, 0.18, 0), glide(2400, 1500, 1.1, 0.25, 0.02),
+      ...Array.from({ length: 8 }, (_, i) => i % 2 ? glide(2700, 2300, 1.5 + i * 0.06, 0.05, 0) : glide(2300, 2700, 1.5 + i * 0.06, 0.05, 0)),
+      glide(1300, 2300, 2.2, 0.3, 0), sine(2300, 2.5, 0.2, 0.02, 0.05), glide(2300, 1100, 2.75, 0.4, 0),
+      ...Array.from({ length: 10 }, (_, i) => i % 2 ? glide(2500, 2000, 3.3 + i * 0.05, 0.045, 0) : glide(2000, 2500, 3.3 + i * 0.05, 0.045, 0)),
+      sine(1600, 3.9, 0.5, 0.03, 0.2)
+  ] },
+  { name: 'Wolf, kurzes Heulen', ev: [glide(450, 850, 0, 0.8, 0.03), glide(850, 600, 0.8, 1.0, 0.04)] },
+  { name: 'Wolf mit Echo', ev: [
+      glide(400, 800, 0, 1.3, 0.03), glide(800, 620, 1.3, 1.4, 0.04),
+      withA(glide(400, 800, 2.0, 1.3, 0.03), 0.3), withA(glide(800, 620, 3.3, 1.4, 0.04), 0.3)
+  ] },
+  { name: 'Wolfsrudel (drei Stimmen)', ev: [
+      glide(400, 800, 0, 1.3, 0.03), glide(800, 620, 1.3, 1.8, 0.04),
+      withA(glide(350, 700, 0.5, 1.3, 0.04), 0.8), withA(glide(700, 540, 1.8, 1.8, 0.05), 0.8),
+      withA(glide(470, 930, 1.0, 1.3, 0.03), 0.7), withA(glide(930, 700, 2.3, 1.6, 0.04), 0.7)
+  ] },
+  { name: 'Kojote (Jaulen)', ev: Array.from({ length: 10 }, (_, i) =>
+      i % 2 ? glide(1100, 750, i * 0.16, 0.12, 0.05) : glide(650, 1100, i * 0.16, 0.12, 0.05)) },
+
+  { h: 'OM und Tempel', name: 'OM (tief, Mönchschor)', ev: om(110, 0, 4.2) },
+  { name: 'OM (hoch)', ev: om(165, 0, 3.8) },
+  { name: 'OM mit Klangschale', ev: [ring(880, 0, 3, 4, BOWL), ...om(130, 1.0, 3.8)] },
+  { name: 'Tempelglocke (Bonshō)', ev: [ring(392, 0, 5, 3.2, BONSHO)] },
+  { name: 'Tempelglocke, drei Schläge', ev: [ring(392, 0, 3, 2.2, BONSHO), ring(392, 2.2, 3, 2.2, BONSHO), ring(392, 4.4, 3.5, 2.2, BONSHO)] },
+  { name: 'Zen-Schale (Rin)', ev: [ring(880, 0, 5, 4, BOWL)] },
+
+  { h: 'Sonar (U-Boot, „Das Boot")', name: 'Sonar, Ping mit Echo', ev: [
+      ring(1400, 0, 1.6, 0.9, PING), withA(ring(1400, 2.2, 1.6, 0.8, PURE), 0.3), withA(ring(1400, 3.9, 1.6, 0.8, PURE), 0.12)
+  ] },
+  { name: 'Sonar, Zerstörer über dem Boot', ev: [ring(1250, 0, 2.2, 1.4, HULL), ring(1250, 2.4, 2.4, 1.4, HULL)] },
+  { name: 'Sonar, Annäherung (Pings werden schneller)', ev: [0, 1.6, 2.9, 3.9, 4.7, 5.3, 5.7, 6.0].map((t, i) =>
+      withA(ring(1400, t, 0.6, 0.35, PING), 0.35 + 0.65 * i / 7)) },
+  { name: 'Sonar, Tiefen-Ping', ev: [ring(900, 0, 3, 1.6, [[1, 1, 0], [2, 0.25, 0]]), withA(ring(900, 2.6, 3, 1.4, PURE), 0.25)] },
+  { name: 'Sonar, FM-Chirp (modern)', ev: [glide(1200, 2600, 0, 0.35, 0), withA(glide(1200, 2600, 1.9, 0.35, 0), 0.3)] },
+  { name: 'Sonar, Doppel-Ping', ev: [ring(1400, 0, 1.2, 0.8, PING), ring(1400, 0.4, 1.2, 0.8, PING), withA(ring(1400, 2.4, 1.2, 0.8, PURE), 0.25)] },
+  { name: 'Sonar-Schirm (Blip)', ev: [0, 1.2, 2.4, 3.6].map(t => sine(1800, t, 0.06, 0.003, 0.04)) },
+  { name: 'Sonar, Ping mit langem Hall', ev: [
+      ring(1300, 0, 1.0, 0.6, PING),
+      ...[0.35, 0.7, 1.2, 1.9, 2.8, 3.9].map((t, i) => withA(ring(1300, t, 1.0, 0.6, PURE), [0.6, 0.4, 0.28, 0.2, 0.13, 0.08][i]))
+  ] },
+
+  { h: 'OM-Gesang und Solfeggio-Töne', name: 'OM 417 Hz (Chanting)', ev: om(417, 0, 4.5) },
+  { name: 'OM 417 Hz, kurz', ev: om(417, 0, 2.8) },
+  { name: 'OM 432 Hz mit Klangschale', ev: [ring(432, 0, 3, 4, BOWL), ...om(216, 1.0, 3.8)] },
+  { name: '417 Hz Ton (weicher Pad)', ev: padv(417, 0, 4.2) },
+  { name: '639 Hz Harmony (weicher Pad)', ev: [...padv(639, 0, 4.5), ...padv(958.5, 0, 4.5, 0.5), ...padv(319.5, 0, 4.5, 0.5)] },
+  { name: '417 Hz zu 639 Hz (Wechsel)', ev: [...padv(417, 0, 2.2), ...padv(639, 1.6, 2.6)] },
+
+  { h: 'Schweiz: Alphorn, Jodel, Juchzer', name: 'Alphorn, Ruf (Naturtöne)', ev:
+      horns([[8, 0.7], [10, 0.7], [12, 0.9], [12, 0.5], [11, 0.5], [10, 0.6], [8, 1.4]]) },
+  { name: 'Alphorn mit Echo (Bergtal)', ev: [
+      ...horns([[8, 0.6], [12, 0.8], [11, 0.4], [10, 0.4], [8, 1.2]]),
+      ...horns([[8, 0.6], [12, 0.8], [11, 0.4], [10, 0.4], [8, 1.2]], 2.9, 0.25)
+  ] },
+  { name: 'Alphorn, Fanfare', ev: horns([[8, 0.4], [12, 0.4], [16, 1.0]]) },
+  { name: 'Jodel (Holadiria)', ev: [
+      jo('o', 262, 0, 0.3), jo('a', 330, 0.3, 0.22), jo('i', 523, 0.55, 0.18, 0.3), jo('o', 392, 0.75, 0.18),
+      jo('a', 523, 0.95, 0.18, 0.3), jo('i', 392, 1.15, 0.18), jo('o', 330, 1.35, 0.22), jo('a', 262, 1.6, 0.7)
+  ] },
+  { name: 'Jodel, schneller Wechsel (Brust und Kopf)', ev: Array.from({ length: 12 }, (_, i) =>
+      i % 2 ? jo(i % 4 === 1 ? 'a' : 'o', 524, i * 0.13, 0.12, 0.3) : jo(i % 4 === 0 ? 'o' : 'a', 262, i * 0.13, 0.12)) },
+  { name: 'Juchzer (kurz)', ev: [jo('u', 600, 0, 0.18, 0.2, 900), jo('i', 900, 0.2, 0.35, 0.3, 700)] },
+  { name: 'Juchzer mit Jodler', ev: [
+      jo('o', 330, 0, 0.14), jo('u', 700, 0.16, 0.3, 0.25, 950), jo('i', 950, 0.48, 0.25, 0.3, 650),
+      jo('a', 392, 1.0, 0.14), jo('i', 784, 1.16, 0.3, 0.3, 1000), jo('o', 1000, 1.48, 0.3, 0.3, 500)
+  ] }
+];
+
+// ---------- Klangfarben (Teiltöne: [Frequenzverhältnis, Amplitude]) ----------
+const INST = {
+  glocke:   { name: 'Glocke (Wavetable, harmonisch)', p: [[1, 1], [2, 0.5], [3, 0.25]] },
+  glocke2:  { name: 'Glocke (inharmonisch, mehrere Oszillatoren)', p: [[1, 1], [2.01, 0.5], [2.76, 0.35], [5.4, 0.2]] },
+  sinus:    { name: 'Sinus', p: [[1, 1]] },
+  rechteck: { name: 'Rechteck-Näherung', p: [[1, 1], [3, 1 / 3], [5, 1 / 5], [7, 1 / 7]] }
+};
+const SQ = INST.rechteck.p;
+const SINE = [[1, 1]];
+const HORN = [[1, 1], [2, 0.7], [3, 0.5], [4, 0.3], [5, 0.18], [6, 0.1]];
+const ATT = 0.004;  // Anstiegszeit in s
+const REL = 0.05;   // Ausklingzeit am Notenende in s
+
+// ---------- Rendern ----------
+function addTone(out, sr, e, parts, o, mode) {
+  const att = e.att === undefined ? ATT : e.att;
+  const rel = e.rel === undefined ? REL : e.rel;
+  const am = e.am === undefined ? 22 : e.am;
+  const n0 = Math.floor(e.t * sr);
+  const len = Math.floor((e.d + rel) * sr);
+  const amp = e.a === undefined ? 1 : e.a;
+  parts.forEach(([r, a], k) => {
+    const f = e.f * r;
+    if (f > 0.45 * sr) return;
+    const tau = mode === 'bell' ? (o.common ? o.tau : o.tau / (1 + 0.6 * k)) : Infinity;
+    const w = 2 * Math.PI * f;
+    for (let i = 0; i < len; i++) {
+      const idx = n0 + i;
+      if (idx >= out.length) break;
+      const t = i / sr;
+      let env = Math.min(1, t / att);
+      if (tau !== Infinity) env *= Math.exp(-t / tau);
+      if (mode === 'rattle') env *= Math.min(1, Math.max(0, 0.5 + 1.5 * Math.sin(2 * Math.PI * am * t)));
+      if (t > e.d) env *= Math.max(0, 1 - (t - e.d) / rel);
+      out[idx] += amp * a * env * Math.sin(w * t);
+    }
+  });
+}
+
+function addSweep(out, sr, e) {
+  const ratio = e.f1 / e.f0;
+  const L = Math.log(ratio);
+  const n0 = Math.floor(e.t * sr);
+  const len = Math.floor(e.d * sr);
+  const amp = e.a === undefined ? 1 : e.a;
+  for (let i = 0; i < len; i++) {
+    const idx = n0 + i;
+    if (idx >= out.length) break;
+    const t = i / sr;
+    const u = t / e.d;
+    const phase = Math.abs(L) < 1e-6 ? 2 * Math.PI * e.f0 * t
+      : 2 * Math.PI * e.f0 * e.d / L * (Math.pow(ratio, u) - 1);
+    const s = Math.sin(phase) >= 0 ? 1 : -1;
+    const env = e.env === 'flat'
+      ? Math.min(1, t / 0.01) * Math.min(1, (e.d - t) / 0.03)
+      : Math.min(1, t / 0.002) * Math.sqrt(Math.max(0, 1 - u));
+    out[idx] += amp * 0.6 * s * env;
+  }
+}
+
+// Gleitton (Sinus) mit leichtem Vibrato
+function addGlide(out, sr, e) {
+  const ratio = e.f1 / e.f0;
+  const L = Math.log(ratio);
+  const n0 = Math.floor(e.t * sr);
+  const len = Math.floor(e.d * sr);
+  const amp = e.a === undefined ? 1 : e.a;
+  const vib = e.vib === undefined ? 0.02 : e.vib;
+  const edge = Math.min(0.12, e.d * 0.3);
+  for (let i = 0; i < len; i++) {
+    const idx = n0 + i;
+    if (idx >= out.length) break;
+    const t = i / sr;
+    const u = t / e.d;
+    const fm = e.f0 * Math.pow(ratio, u);
+    const base = Math.abs(L) < 1e-6 ? 2 * Math.PI * e.f0 * t
+      : 2 * Math.PI * e.f0 * e.d / L * (Math.pow(ratio, u) - 1);
+    const phase = base + (fm * vib / 6) * (1 - Math.cos(2 * Math.PI * 6 * t));
+    const env = Math.min(1, t / edge) * Math.min(1, (e.d - t) / edge);
+    out[idx] += amp * 0.8 * env * Math.sin(phase);
+  }
+}
+
+// Klingender Körper (Glocke, Gong, Schale, Sonar-Ping): jeder Teilton klingt mit eigener Zeit ab.
+// Teile mit Schwebung (3. Wert in Hz) erhalten einen leicht verstimmten Zwilling.
+function addRing(out, sr, e, o) {
+  const n0 = Math.floor(e.t * sr);
+  const rel = 0.08;
+  const len = Math.floor((e.d + rel) * sr);
+  const amp = e.a === undefined ? 1 : e.a;
+  const T = e.T * (o.tau / 0.6);
+  e.p.forEach(([r, a, beat], k) => {
+    const freqs = beat > 0 ? [e.f * r, e.f * r + beat] : [e.f * r];
+    freqs.forEach(f => {
+      if (f > 0.45 * sr) return;
+      const tau = T / (1 + 0.5 * k);
+      const w = 2 * Math.PI * f;
+      for (let i = 0; i < len; i++) {
+        const idx = n0 + i;
+        if (idx >= out.length) break;
+        const t = i / sr;
+        let env = Math.min(1, t / 0.003) * Math.exp(-t / tau);
+        if (t > e.d) env *= Math.max(0, 1 - (t - e.d) / rel);
+        out[idx] += amp * a * 0.5 * env * Math.sin(w * t);
+      }
+    });
+  });
+}
+
+// Gesungener Vokal mit Grundton f: Obertonreihe, gewichtet durch drei Formanten (Resonanzen).
+// Natürlicher als reine Formelklänge: Quellenspektrum fällt mit k^-1.3, dazu Vibrato und leichtes Schwanken der Lautstärke.
+// Optionen: v = fester Vokal (a, o, e, i, u, m), sonst Verlauf A-O-M; f1 = Zielton (Gleiten); soft = hauchiger (Kopfstimme);
+// att, rel = An- und Ausklingzeit; vib = Vibratotiefe; ph = Phase von Vibrato und Schwanken (Chor).
+const FORM = { a: [730, 1090], o: [450, 800], m: [250, 1000], e: [530, 1840], i: [270, 2290], u: [320, 750] };
+const VGAIN = { a: 1, o: 1, m: 0.6, e: 1, i: 0.9, u: 1 };
+const resp = (f, F, bw) => 1 / (1 + Math.pow((f - F) / bw, 2));
+const fmt = v => ({ F1: FORM[v][0], F2: FORM[v][1], G: VGAIN[v] });
+function formantAt(u, v) {
+  if (v) return fmt(v);
+  const mix = (p, q, x) => ({ F1: p.F1 + (q.F1 - p.F1) * x, F2: p.F2 + (q.F2 - p.F2) * x, G: p.G + (q.G - p.G) * x });
+  if (u < 0.25) return fmt('a');
+  if (u < 0.4) return mix(fmt('a'), fmt('o'), (u - 0.25) / 0.15);
+  if (u < 0.55) return fmt('o');
+  if (u < 0.7) return mix(fmt('o'), fmt('m'), (u - 0.55) / 0.15);
+  return fmt('m');
+}
+function addVowel(out, sr, e) {
+  const att = e.att === undefined ? 0.35 : e.att;
+  const rel = e.rel === undefined ? 0.4 : e.rel;
+  const soft = e.soft === undefined ? 0 : e.soft;
+  const vib = e.vib === undefined ? (e.d > 0.5 ? 0.008 : 0.002) : e.vib;
+  const ph = e.ph === undefined ? 0 : e.ph;
+  const f1 = e.f1 === undefined ? e.f : e.f1;
+  const ratio = f1 / e.f;
+  const L = Math.log(ratio);
+  const lin = Math.abs(L) < 1e-6;
+  const n0 = Math.floor(e.t * sr);
+  const len = Math.floor((e.d + rel) * sr);
+  const amp = e.a === undefined ? 1 : e.a;
+  const K = Math.min(48, Math.floor(0.45 * sr / Math.max(e.f, f1)));
+  const amps = new Float32Array(K + 1);
+  for (let i = 0; i < len; i++) {
+    const idx = n0 + i;
+    if (idx >= out.length) break;
+    const t = i / sr;
+    const tt = Math.min(t, e.d);
+    const u = tt / e.d;
+    const fi = e.f * Math.pow(ratio, u);
+    if (i % 128 === 0) {
+      const fo = formantAt(u, e.v);
+      for (let k = 1; k <= K; k++) {
+        const fk = k * fi;
+        amps[k] = fo.G * Math.pow(k, -1.3) * (resp(fk, fo.F1, 90) + 0.6 * resp(fk, fo.F2, 130) + 0.25 * resp(fk, 2500, 200)) / (1 + soft * k);
+      }
+    }
+    const glidePhase = lin ? 2 * Math.PI * e.f * tt : 2 * Math.PI * e.f * e.d / L * (Math.pow(ratio, u) - 1);
+    const phi = glidePhase + 2 * Math.PI * f1 * (t - tt)
+      + (fi * vib / 5.5) * (Math.cos(ph) - Math.cos(2 * Math.PI * 5.5 * t + ph));
+    let env = Math.min(1, t / att);
+    if (t > e.d) env *= Math.max(0, 1 - (t - e.d) / rel);
+    env *= 1 + 0.06 * Math.sin(2 * Math.PI * 0.37 * t + 3 * ph) + 0.04 * Math.sin(2 * Math.PI * 0.91 * t + ph);
+    let s = 0;
+    for (let k = 1; k <= K; k++) s += amps[k] * Math.sin(k * phi);
+    out[idx] += amp * env * s * 0.6;
+  }
+}
+
+// An- und abschwellendes Summen (Zikade): Träger f, mit e.am Hz moduliert
+function addBuzz(out, sr, e) {
+  const n0 = Math.floor(e.t * sr);
+  const len = Math.floor(e.d * sr);
+  const amp = e.a === undefined ? 1 : e.a;
+  for (let i = 0; i < len; i++) {
+    const idx = n0 + i;
+    if (idx >= out.length) break;
+    const t = i / sr;
+    const swell = Math.pow(Math.sin(Math.PI * t / e.d), 0.7);
+    const mod = 0.5 + 0.5 * Math.sin(2 * Math.PI * e.am * t);
+    const phase = 2 * Math.PI * e.f * t + (e.f * 0.01 / 7) * (1 - Math.cos(2 * Math.PI * 7 * t));
+    out[idx] += amp * swell * mod * Math.sin(phase);
+  }
+}
+
+function readUI() {
+  return {
+    oct: +$('oct').value,
+    tempo: +$('tempo').value,
+    tau: +$('tau').value,
+    inst: $('inst').value,
+    rep: $('rep').value,
+    pause: +$('pause').value,
+    srate: +$('sr').value,
+    tiny: $('tiny').checked,
+    common: $('common').checked,
+    spk: $('spk').checked,
+    vol: +$('vol').value
+  };
+}
+
+let sel = 0;
+
+function scaledEvents(o) {
+  const sc = 1 / o.tempo;
+  const oc = Math.pow(2, o.oct);
+  return MELODIES[sel].ev.map(e => ({
+    ...e,
+    t: e.t * sc,
+    d: e.d * sc,
+    f: e.f && e.f * oc,
+    f0: e.f0 && e.f0 * oc,
+    f1: e.f1 && e.f1 * oc
+  }));
+}
+
+function build(o) {
+  const sr = o.tiny ? o.srate : 44100;
+  const ev = scaledEvents(o);
+  let total = 0;
+  ev.forEach(e => { total = Math.max(total, e.t + e.d + (e.type === 'vowel' ? (e.rel === undefined ? 0.4 : e.rel) + 0.05 : REL)); });
+  const single = new Float32Array(Math.ceil((total + 0.1) * sr));
+  const parts = INST[o.inst].p;
+  ev.forEach(e => {
+    if (e.type === 'bell') addTone(single, sr, e, parts, o, 'bell');
+    else if (e.type === 'pure') addTone(single, sr, e, SINE, o, 'bell');
+    else if (e.type === 'flat') addTone(single, sr, e, SQ, o, 'flat');
+    else if (e.type === 'sine') addTone(single, sr, e, SINE, o, 'flat');
+    else if (e.type === 'buzz') addBuzz(single, sr, e);
+    else if (e.type === 'horn') addTone(single, sr, e, HORN, o, 'flat');
+    else if (e.type === 'ring') addRing(single, sr, e, o);
+    else if (e.type === 'vowel') addVowel(single, sr, e);
+    else if (e.type === 'rattle') addTone(single, sr, e, SQ, o, 'rattle');
+    else if (e.type === 'sweep') addSweep(single, sr, e);
+    else if (e.type === 'glide') addGlide(single, sr, e);
+  });
+  let peak = 0;
+  for (let i = 0; i < single.length; i++) peak = Math.max(peak, Math.abs(single[i]));
+  const g = peak > 0 ? 0.8 / peak : 1;
+  for (let i = 0; i < single.length; i++) {
+    let x = single[i] * g;
+    if (o.tiny) x = Math.round(x * 127) / 127;
+    single[i] = x;
+  }
+  // Langer Tastendruck: Durchläufe mit Pause aneinanderhängen
+  const count = { once: 1, rep2: 2, rep3: 3 }[o.rep];
+  const stride = single.length + Math.round(o.pause * sr);
+  const out = new Float32Array((count - 1) * stride + single.length);
+  for (let c = 0; c < count; c++) out.set(single, c * stride);
+  return { out, sr, ev, count };
+}
+
+// ---------- Anzeige ----------
+function draw(out) {
+  const cv = $('cv');
+  const c = cv.getContext('2d');
+  c.clearRect(0, 0, cv.width, cv.height);
+  c.fillStyle = '#00A0E3';
+  const step = out.length / cv.width;
+  for (let x = 0; x < cv.width; x++) {
+    let mn = 0, mx = 0;
+    const a = Math.floor(x * step), b = Math.min(out.length, Math.floor((x + 1) * step));
+    for (let i = a; i < b; i++) { if (out[i] < mn) mn = out[i]; if (out[i] > mx) mx = out[i]; }
+    const y1 = cv.height / 2 - mx * cv.height / 2;
+    const y2 = cv.height / 2 - mn * cv.height / 2;
+    c.fillRect(x, y1, 1, Math.max(1, y2 - y1));
+  }
+}
+
+function printTable(ev) {
+  const r = v => Math.round(v);
+  const lines = ['// { Typ, f_Hz, f_Ende_Hz, Start_ms, Dauer_ms, Amplitude_%}  // ' + MELODIES[sel].name];
+  ev.forEach(e => {
+    const a = r((e.a === undefined ? 1 : e.a) * 100);
+    if (e.type === 'sweep' || e.type === 'glide') {
+      lines.push(`{ ${e.type.toUpperCase()}, ${r(e.f0)}, ${r(e.f1)}, ${r(e.t * 1000)}, ${r(e.d * 1000)}, ${a} },`);
+    } else {
+      lines.push(`{ ${e.type.toUpperCase()}, ${r(e.f)}, 0, ${r(e.t * 1000)}, ${r(e.d * 1000)}, ${a} },`);
+    }
+  });
+  $('tab').textContent = lines.join('\n');
+}
+
+function refresh() {
+  const o = readUI();
+  $('tempoV').textContent = o.tempo.toFixed(2) + 'x';
+  $('tauV').textContent = o.tau.toFixed(2) + ' s';
+  $('pauseV').textContent = o.pause.toFixed(2) + ' s';
+  const b = build(o);
+  draw(b.out);
+  printTable(b.ev);
+  document.querySelectorAll('#list button').forEach((el, i) => el.classList.toggle('on', i === sel));
+}
+
+// ---------- Wiedergabe ----------
+let ctx = null, cur = null;
+
+function stop() {
+  if (cur) { try { cur.stop(); } catch (e) { /* bereits beendet */ } cur = null; }
+}
+
+function play() {
+  const o = readUI();
+  const b = build(o);
+  if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+  if (ctx.state === 'suspended') ctx.resume();
+  stop();
+  const buf = ctx.createBuffer(1, b.out.length, b.sr);
+  buf.getChannelData(0).set(b.out);
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  const gain = ctx.createGain();
+  gain.gain.value = o.vol;
+  let node = src;
+  if (o.spk) {
+    const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 450; hp.Q.value = 0.8;
+    const pk = ctx.createBiquadFilter(); pk.type = 'peaking'; pk.frequency.value = 1000; pk.gain.value = 5; pk.Q.value = 1.2;
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 7000;
+    node.connect(hp); hp.connect(pk); pk.connect(lp); node = lp;
+  }
+  node.connect(gain);
+  gain.connect(ctx.destination);
+  src.start();
+  cur = src;
+}
+
+// ---------- Start ----------
+MELODIES.forEach((m, i) => {
+  if (m.h) {
+    const h = document.createElement('div');
+    h.className = 'gh';
+    h.textContent = m.h;
+    $('list').appendChild(h);
+  }
+  const b = document.createElement('button');
+  b.textContent = (i + 1) + '  ' + m.name;
+  b.onclick = () => { sel = i; refresh(); play(); };
+  $('list').appendChild(b);
+});
+Object.keys(INST).forEach(k => {
+  const op = document.createElement('option');
+  op.value = k;
+  op.textContent = INST[k].name;
+  $('inst').appendChild(op);
+});
+['inst', 'oct', 'tempo', 'tau', 'rep', 'pause', 'sr', 'tiny', 'common'].forEach(id => $(id).addEventListener('input', refresh));
+$('play').onclick = play;
+$('stop').onclick = stop;
+refresh();
+</script>
+</body>
+</html>
